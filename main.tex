@@ -241,8 +241,13 @@ This paper presents work whose goal is to give musicians finer control over gene
 
 \section*{AI Disclosure Statement}
 
-% The authors must confirm this wording, and the required format, before submission.
-Generative AI (Claude, Anthropic) was used in this work. It assisted with editing the text of all sections, with the tables and figures, and with writing much of the pipeline and analysis code, under the authors' direction. The authors reviewed and revised its output and take full responsibility for the content. Fable 5 appears as a comparison model in Section~\ref{sec:case}.
+% The authors must confirm every sentence before submission, in particular that they have
+% reviewed the code, text, and references as stated. Policy: icml.cc/Conferences/2027/UseOfGenerativeAIByAuthors
+We used generative AI (Claude, Anthropic) for substantive parts of this work. The research questions, the method, and the decisions on what to run and report are our own. Claude helped design the ablation study by proposing its configurations, which we approved before running them. It wrote much of the code for data processing, training, evaluation, and analysis. It analyzed the results, including the breakdown by motif length and the bootstrap intervals, and helped interpret them. It produced the tables and most of the figures. It drafted substantial parts of the text, mainly the experiments and the appendix, edited the rest, and helped find and check references.
+
+The reported numbers are computed by scripts from stored model outputs and were traced back to those outputs. We reviewed the code, the analyses, the text, and the cited sources, and we take full responsibility for all content.
+
+Generative models are also part of the method itself. We adapt NotaGen and Qwen3.5-9B, we pretrain Qwen on scores sampled from NotaGen-X (Section~\ref{sec:curriculum}), and we use Fable 5 as a comparison model (Section~\ref{sec:case}). The motif labels come from a deterministic parser and not from a generative model.
 
 \bibliography{references}
 \bibliographystyle{icml2026}
