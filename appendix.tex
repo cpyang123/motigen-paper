@@ -1,0 +1,285 @@
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.8}\renewcommand{\textfraction}{0.08}\renewcommand{\floatpagefraction}{0.8}
+\section{Implementation Details}
+\label{app:implementation}
+
+Code, data, and model weights will be released upon acceptance. For curriculum learning on NotaGen, checkpoints are selected by early stopping on held-out loss for up to 10 epochs, and evaluation is phase-matched. Each phase is evaluated on data from its own distribution and in its own bias configuration. Evaluating a bias-trained model with the bias off understates its quality and distorts the training curve; matching removes a spurious cross-phase jump that would otherwise suggest phase~2 begins by ``undoing'' phase~1. Figure~\ref{fig:training} summarizes the schedule.
+
+The single-voice experiments start from the public NotaGen-large checkpoint (20-layer patch-level encoder, 6-layer character-level decoder, hidden size 1280, patch length 1024, patch size 16) in NotaGen's patch-streaming regime, using AdamW with learning rate $10^{-5}$ and batch size 1. Every one of these training runs fits on a single NVIDIA RTX A6000 (48\,GB); the ablation grid of Table~\ref{tab:notagen}, the scaling grid of Appendix~\ref{app:scaling}, and their 50-piece-per-motif evaluation sweeps total roughly under a GPU-month on this hardware. The NotaGen-X rows of Table~\ref{tab:ablation} fine-tune the full NotaGen-X checkpoint on the conditioning set, also at a learning rate of $10^{-5}$ and with $\beta{=}4$, and keep the best of three epochs by held-out loss.
+
+The bias strength can be changed at inference without retraining. We swept it on a separate NotaGen checkpoint that was trained with $\beta{=}4$ on motifs of 4 to 10 notes and evaluated on 168 motifs. Averaged over lengths, containment is 48.6\% at $\beta{=}4$, 51.6\% at $\beta{=}5$ (a paired gain of 3.0 points [1.7, 4.4]), 48.0\% at $\beta{=}6$, and 37.6\% at $\beta{=}7$. At $\beta{=}8$ generation degenerates into pieces about twice as long.
+
+For Qwen3.5-9B-Base, pretraining on synthetic scores trains a rank-16 LoRA adapter on 29,943 pieces sampled from NotaGen-X across its 112 period--composer--instrumentation prompts, cycling through temperatures 0.8, 1.2, and 1.6 with top-$k{=}9$ and top-$p{=}0.9$, a form of sequence-level distillation \citep{kim2016sequence}. The model then continues on the 29,481 PDMX scores in two rounds. The conditioning stage fine-tunes a fresh rank-64 adapter with a one-epoch cosine schedule and a peak learning rate of $5\times10^{-5}$. We score the checkpoint at the early-stopping point, step 11,500, and each ablation changes one factor and stops at the same step. The runs in the bottom block of Table~\ref{tab:ablation} and in Table~\ref{tab:datamix} were trained on the records before normalization and are scored at their lowest held-out loss. The $-$ normalization row is the full-pieces Qwen run of that block, scored at its own early-stopping step, 12,000. We sample Qwen with temperature 1.0 and top-$p$ 0.95 and NotaGen with its defaults. At generation time we insert the key of each realization line and let the model write its value, one line at a time, so that the model always sees the same context as in training. Table~\ref{tab:cost} gives the measured cost of each stage.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Measured cost of each stage of the Qwen recipe. Times for GPU stages are GPU-hours on NVIDIA RTX PRO 6000 cards. $^{\S}$Projected from a timed sample of 300 scores (6 s) to all 63,422 classical scores.}
+  \label{tab:cost}
+  \small
+  \begin{tabular}{lrr}
+    \toprule
+    Stage & Resources & Time \\
+    \midrule
+    Sampling NotaGen-X & 1 GPU per job & 156 h \\
+    Pretraining on synthetic scores & 1 GPU & 54 h \\
+    PDMX conversion$^{\S}$ & 4 CPU cores & 21 min \\
+    Pretraining on real scores, two rounds & 1 GPU & 36 h \\
+    Label extraction and packing & 16 CPU workers & about 6 h \\
+    Normalization, first rule set & 2 CPU cores & 4 min \\
+    Full-index audit & 1 CPU core & under 1 min \\
+    Conditioning fine-tune & 1 GPU & 8.3 h \\
+    Evaluation, five prompt sets & 1 GPU & 2.7 h \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Data Preparation}
+\label{app:data}
+
+The real pretraining scores come from PDMX \citep{long2025pdmx}, a collection of 254,077 public-domain MuseScore scores. We select the 63,422 tagged as classical and convert 63,363 of them to NotaGen's layout, deriving period, composer, and instrumentation header lines from composer tables, dates, part names, and lyrics. We keep PDMX's recommended subset without license conflicts or duplicates and exclude tablature, percussion staves, and scores without a meter, leaving 29,969 scores. Of these, 29,481 (98.4\%) pass the validity check of Section~\ref{sec:protocol}.
+
+Figure~\ref{fig:record} shows a complete conditioning record. The three sources disagree in notation (Table~\ref{tab:audit}), so every record is rewritten into one layout: motif block, \texttt{\%\%score}, \texttt{L:}, optional \texttt{Q:}, \texttt{M:}, \texttt{K:}, voice declarations, then the tunebody. Single-staff pieces are dropped from the all-voices build, with their single-voice twin kept, so that no piece carries both instrumentation labels. Scores with fewer than four bars, a realization line of over 200 characters, a free meter, no key, or a bar that the parser cannot read are dropped, as are all-voices records in which the voices of some bar disagree in duration. A final check re-reads every record and fails on any deviation from the layout. Table~\ref{tab:norm} gives the outcome per source.
+
+\begin{figure}[htbp]
+\centering
+\begin{minipage}{0.62\linewidth}
+\small
+\begin{verbatim}
+%Classical
+%Schroter, Corona
+%Art Song
+%motif:v1:step_skip_leap: 0,-1,-1,-1
+%motif:v1:rhythm: 1,1,1
+%motif:count: 4
+%motif:abc: d c B | A G F
+%motif:rhythm:count: 110
+%motif:rhythm:abc: D | d c B
+%motif:inversion_count: 10
+%motif:abc:inversion_instance: E E E | E2 F | G3/2 A/ G
+%%score 1 { ( 2 4 ) | 3 }
+L:1/8
+Q:1/4=114
+M:3/8
+K:D
+V:1 treble nm="Singstimme\nVoice"
+...
+[V:1]d c B|[V:2]dcB|[V:3]B,A,G,|
+[V:1]A G F|[V:2]AGF|[V:3]F,E,D,|
+\end{verbatim}
+\end{minipage}
+\caption{A conditioning record from the OpenScore Lieder corpus. The style preamble and motif block are prepended to the score, and the values of the three realization lines (\texttt{\%motif:abc:}, \texttt{\%motif:rhythm:abc:}, and the inversion instance) are training targets.}
+\label{fig:record}
+\end{figure}
+
+\begin{table}[htbp]
+\begin{minipage}[t]{0.49\linewidth}
+  \centering
+  \caption{Audit of the sources before normalization, as shares of the training records of the source.}
+  \label{tab:audit}
+  \footnotesize
+  \begin{adjustbox}{max width=\linewidth}
+  \begin{tabular}{llr}
+    \toprule
+    Source & Observation & Share \\
+    \midrule
+    PDMX art songs & No \texttt{\%\%score}, labels after \texttt{K:} & 40.5\% \\
+    PDMX art songs & ``Art Song'' on single-staff music & 40.6\% \\
+    PDMX art songs & Barless scores & 7.5\% \\
+    Irishman & No clef on the voice line & 100\% \\
+    Irishman & No tempo (\texttt{Q:}) line & 73.4\% \\
+    Irishman & Meter before tempo & 26.6\% \\
+    Irishman & Unit length other than 1/8 & 15.6\% \\
+    Lieder & Voices disagree within a bar & 6.8\%  \\
+    NotaGen-X samples & Fail the validity check & 11.9\% \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\linewidth}
+  \centering
+  \caption{Records entering and leaving normalization (training and held-out splits). One record per piece and window length.}
+  \label{tab:norm}
+  \footnotesize
+  \begin{adjustbox}{max width=\linewidth}
+  \begin{tabular}{lrrl}
+    \toprule
+    Build & In & Kept & Largest cause \\
+    \midrule
+    Irishman & 139,657 & 139,350 & free meter (126) \\
+    Lieder, voice 1 & 10,164 & 10,076 & no labels (37) \\
+    Lieder, all voices & 10,164 & 9,352 & misaligned (680) \\
+    PDMX, voice 1 & 13,475 & 12,411 & under 4 bars (1,001) \\
+    PDMX, all voices & 13,475 & 7,989 & single staff (5,417) \\
+    Duplicates, all & & $-$966 & \\
+    \midrule
+    Total & 186,935 & 178,212 & \\
+    \bottomrule
+  \end{tabular}
+  \end{adjustbox}
+\end{minipage}
+\end{table}
+
+Score collections contain the same tune many times, often in a different key. We hash each tunebody in each of the 15 keys in which a record is stored and treat two records as duplicates when any of their hashes match, within each source and build. The first copy is kept, and a held-out record that duplicates a training record is dropped from the held-out split. This removes 777 training records and 189 held-out records. The final training split has 160,418 records (Irish 124,783, Lieder 17,468, PDMX 18,167) from 20,714 distinct pieces, and the held-out split has 17,794. The 600 evaluation prompts were drawn from the held-out split before normalization, and 61 of them are not in the final held-out set: a normalization rule removed 58, one duplicates another held-out tune, and two are transposed duplicates of a training tune, which is 0.3\% of the prompts. These 61 account for most of the voicing difference in the $-$ normalization row of Table~\ref{tab:ablation}.
+
+\section{Additional Results on 600 Prompts}
+\label{app:results}
+
+Table~\ref{tab:hitsfull} gives the motif hit rates of every configuration by prompt source. Melodic hits are even across sources, while rhythmic hits are lowest on Lieder. Table~\ref{tab:sources} gives the other metrics by source. The style preamble matters for accompanied music, and pretraining matters where voices must be coordinated, costing 10.0 points of validity on Lieder [3.0, 17.0] and 11.5 on PDMX [5.5, 17.5], but only 1.0 on the mixed set [$-$1.5, 3.5].
+
+\begin{table}[htbp]
+  \centering
+  \caption{Motif hit rates (\%) by prompt source. Mixed is 186 Irish and 14 Lieder prompts. Inversion covers the 212 prompts that request one (63 Lieder, 82 PDMX, 67 mixed). Brackets give 95\% bootstrap intervals of the pooled rates. A per-source rate rests on 200 prompts, so its interval is about $\pm$7 points ($\pm$12 for inversion). Rows below the second rule were trained before normalization. $^{\ddagger}$ This run also lacks the style preamble.}
+  \label{tab:hitsfull}
+  \scriptsize
+  \setlength{\tabcolsep}{4pt}
+  \begin{adjustbox}{max width=\textwidth}
+  \input{tables/tab_hits.tex}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Rates (\%) by prompt source, 200 prompts each. The misaligned-bar column of the mixed set rests on few multi-voice pieces.}
+  \label{tab:sources}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{adjustbox}{max width=\textwidth}
+  \input{tables/tab_sources.tex}
+  \end{adjustbox}
+\end{table}
+
+Table~\ref{tab:length} gives the numbers behind Figure~\ref{fig:adherence}a, together with the cropped-phase runs. The crops raise the containment of NotaGen-X and lower that of Qwen at every motif length. Table~\ref{tab:strata} gives the numbers behind Figure~\ref{fig:adherence}b and c, and adds the inversions of the melodic test set. Inversions beat chance most clearly for patterns of medium frequency, and not at all for the commonest ones, which are scale fragments whose inversions are scale fragments too.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Melodic containment (\%) by the length of the prompted motif on the 600 paired prompts, with 95\% bootstrap intervals. The bottom block was trained before normalization. $^{\ddagger}$ This run also lacks the style preamble.}
+  \label{tab:length}
+  \small
+  \begin{adjustbox}{max width=\textwidth}
+  \input{tables/tab_length.tex}
+  \end{adjustbox}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Adherence of \method{} on Qwen by how many training records carry the prompted motif (60 prompts per bin, 54 in the rarest rhythm bin), with 95\% bootstrap intervals. Chance scores the same motif on a piece written for another prompt.}
+  \label{tab:strata}
+  \small
+  \begin{adjustbox}{max width=\textwidth}
+  \input{tables/tab_strata.tex}
+  \end{adjustbox}
+\end{table}
+
+Table~\ref{tab:datamix} varies the sources of the conditioning set. Removing the Irish tunes, which are three quarters of the records, costs 44.8 points of containment, and training on Lieder alone costs 48.3. These two runs also have fewer records (42,560 and 18,298 against 168,252) and hit early stopping quickly, so they compare mixes rather than sources of equal size. They do suggest that a large single-line folk corpus teaches the motif lines better than a small, richly accompanied corpus does.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Sources of the conditioning set for Qwen, trained before normalization. Cells and markers as in Table~\ref{tab:ablation}, against the first row.}
+  \label{tab:datamix}
+  \scriptsize
+  \setlength{\tabcolsep}{3pt}
+  \begin{adjustbox}{max width=\textwidth}
+  \input{tables/tab_datamix.tex}
+  \end{adjustbox}
+\end{table}
+
+\section{Data Scaling Improves Motif Adoption}
+\label{app:scaling}
+
+Beyond the main ablations, we ask whether motif adoption improves with more training data, holding the NotaGen recipe fixed. To do this, we train all the model variants, ablated models and the full model, on two subsets of the training data. Specifically, a 10k subset that is an order of magnitude smaller than the 200k+ full dataset, and a 1k dataset that is another order of magnitude smaller still. Additionally, in order to evaluate the models' performance on motifs of different obscurity, we do the same stratified sample of 8 motifs from the top 10 motifs in the full dataset, middle 11--40 motifs, and the tail 41+ motifs, corresponding to A, B, and C respectively as in Table~\ref{tab:scaling}. Each motif is sampled 50 times, and the score calculated as an average over all the generated pieces. The full training block reports the underlying component results of Table~\ref{tab:notagen}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Training recipe crossed with source-data scale, on $24$ motifs stratified by corpus frequency (A: ranks 1--10; B: 11--40; C: 41--210; $n{=}50$ generations per motif, $8$ motifs per stratum). The base rate row is the same model without a motif prompt, i.e.\ the rate at which the pattern appears by chance. Schedules are matched across scales; $\beta{=}4$ is used for attention bias. Brackets give $95\%$ intervals from a bootstrap over the motifs of a stratum.}
+  \label{tab:scaling}
+  \small
+  \begin{adjustbox}{max width=\textwidth}
+  \input{tables/tab_scaling.tex}
+  \end{adjustbox}
+\end{table}
+
+Closely examining Table~\ref{tab:scaling} reveals that the advantage of the full training pipeline is greatest at the intermediate scale, smaller when we have abundant data, and absent when the paucity of data hinders generalization across all configurations. Utilizing the entirety of the training regimen provides the best results in every stratum when trained over the 10k subset and the full training dataset. This is especially prominent when looking at the generations using motifs from the tail end of the distribution, those of band C. When prompted with these motifs, the full training recipe improves containment by about 9.5 points over the next best ablation at both scales, and faithfulness by 21.2 points on the 10k subset and 7.5 on the full dataset. This could indicate a better internal understanding of the motivic structure and its relation to the generated piece, leading to better generalization on sparser data.
+
+\section{Motif Extraction Details}
+\label{app:extraction}
+
+The key-signature-aware ABC parser tracks every note $n$ in two parallel coordinates: its chromatic pitch $\pi(n) \in \mathbb{Z}$ (semitones, with the key signature and bar-persistent explicit accidentals applied) and its diatonic staff position $\delta(n) = \ell(n) + 7\,o(n) \in \mathbb{Z}$, where $\ell(n) \in \{0,\dots,6\}$ is the letter index (C$\,{=}\,0$, D$\,{=}\,1$, \dots, B$\,{=}\,6$) and $o(n)$ the octave. $\delta$ depends only on the spelling of the note, which is what lets the classifier distinguish enharmonically equivalent intervals.
+
+Given the note sequence $p_1,\dots,p_N$ of a voice, immediate repetitions are removed by keeping only the first note of each equal-pitch run: note $i$ is kept iff $i = 1$ or $\pi(p_i) \neq \pi(p_{i-1})$. A motif is a contour of distinct successive notes, so a realization that restrikes a note inside the motif span (a tied or repeated tone) still counts as containing it.
+
+To classify the intervals, write $q_1,\dots,q_n$ for the collapsed sequence, and for consecutive notes let $d_t = \delta(q_t) - \delta(q_{t-1})$ (signed letter-steps) and $s_t = \pi(q_t) - \pi(q_{t-1})$ (signed semitones). The interval class is
+\begin{equation}
+  c_t =
+  \begin{cases}
+    \operatorname{sign}(s_t) & \text{if } d_t = 0,\ s_t \neq 0,\\
+    \operatorname{sign}(d_t)\cdot g(|d_t|) & \text{otherwise,}
+  \end{cases}
+  \qquad
+  g(a) =
+  \begin{cases}
+    0 & a = 0,\\
+    1 & a = 1 \text{ (step)},\\
+    2 & a = 2 \text{ (skip)},\\
+    3 & a \geq 3 \text{ (leap)},
+  \end{cases}
+  \label{eq:classify}
+\end{equation}
+where the first case counts a chromatic alteration of the same letter (e.g.\ F to F$\sharp$: $s_t \neq 0$ but $d_t = 0$) as a step, since the notes are distinct pitches; an interior $c_t = 0$ cannot occur because identical pitches are removed by the repeat collapse. Classification uses the letter-step distance $d_t$, so enharmonic spelling is honored: C to D$\sharp$ ($s_t{=}3$, $d_t{=}1$) is a step, while C to E$\flat$ ($s_t{=}3$, $d_t{=}2$) is a skip. A window of $k$ collapsed notes $(q_i,\dots,q_{i+k-1})$ maps to the pattern $m = (0, c_{i+1}, \dots, c_{i+k-1})$, the leading $0$ anchoring the first note. When spelling information is unavailable (plain semitone input, e.g.\ MIDI-derived), $d_t$ is approximated from $s_t$ by a nearest-interval table: $|s_t| \bmod 12 \in \{1,2\} \mapsto 1$, $\{3,4\} \mapsto 2$, $\{5\} \mapsto 3$, $\{6,7\} \mapsto 4$, $\{8,9\} \mapsto 5$, $\{10,11\} \mapsto 6$, plus $7$ per octave.
+
+Since this method is interval-based, it is transposition-invariant. Transposing a passage adds a constant $(\Delta\delta, \Delta\pi)$ to every note's coordinates, leaving all differences $(d_t, s_t)$, and hence the pattern $m$, unchanged. Empirically, a sweep over 2{,}353 pieces $\times$ 12 key transpositions produced identical extracted motifs in all but 29 cases, each traced to inconsistencies in the source encodings rather than to the parser.
+
+Algorithm~\ref{alg:extract} gives the per-piece extraction, run on the first voice. The conditioning set for Qwen emits one record per window length and folds a pattern with its inversion when counting. The single-voice experiments keep one motif per piece, the pattern with the highest count over all window lengths, with ties going to the shorter window. Containment checking at evaluation time reuses the same parse, collapse, and classification (Eq.~\ref{eq:classify}): a generated melody contains target $m$ iff some length-$|m|$ window of its collapsed note sequence maps to $m$.
+
+\begin{algorithm}[!htb]
+  \caption{Per-piece motif extraction (window sweep 4--10, stride 1)}
+  \label{alg:extract}
+  \begin{algorithmic}[1]
+    \REQUIRE ABC voice $V$; window range $w_{\min}{=}4$, $w_{\max}{=}10$
+    \ENSURE for each window length, a motif pattern $m^*_w$ and one concrete realization
+    \STATE $(p_1,\dots,p_N) \gets \textsc{ParseABC}(V)$ \COMMENT{per-note $(\pi, \delta)$ and bar index}
+    \STATE $(q_1,\dots,q_n) \gets$ collapse immediate equal-pitch runs of $p$
+    \FOR{$w = w_{\min}$ \textbf{to} $w_{\max}$}
+      \FOR{$i = 1$ \textbf{to} $n - w + 1$}
+        \STATE $m_i \gets (0, c_{i+1}, \dots, c_{i+w-1})$ by Eq.~\ref{eq:classify}
+        \STATE $\mathrm{count}_w[m_i] \gets \mathrm{count}_w[m_i] + 1$; record occurrence (note span, bar)
+      \ENDFOR
+      \STATE $m^*_w \gets \arg\max_m \mathrm{count}_w[m]$
+      \IF{$\mathrm{count}_w[m^*_w] \geq 2$}
+        \STATE emit $m^*_w$, its count, and the bar-aligned ABC snippet of its first occurrence
+      \ENDIF
+    \ENDFOR
+  \end{algorithmic}
+\end{algorithm}
+
+The rhythmic motif uses a window of one bar of beats that slides by a beat. A window counts only if a note starts on its first beat and it contains at least two notes. Durations are exact fractions of the beat given by the meter's denominator, ties merge, a chord is one event, grace notes are dropped, and rests inside a window are kept as tokens. In a multi-voice piece, the windows of all voices are pooled.
+
+\subsection{Evaluation Metrics}
+\label{sec:eval}
+
+Body containment asks whether the model composed with the requested motif. The generated melody is parsed, collapsed, and classified exactly as in training annotation (Eq.~\ref{eq:classify}), and the piece counts iff some length-$|m|$ window maps to the target pattern $m$. Any realization of the contour, in any key and anywhere in the piece, counts; the prompt lines are excluded from the search.
+
+Realization faithfulness asks whether the model understood the request. Given only the abstract pattern, the model opens its output with a \texttt{\%motif:abc:} line stating the notes it intends to use. Faithfulness parses that line alone with the same pipeline and checks that it realizes the target; a missing or malformed line counts as unfaithful. Since faithfulness reads only this header line and containment reads only the tune body, their cross tabulation separates a model that merely echoes the instruction from one that uses it.
+
+Repertoire similarity was calibrated before use. A real piece beats a 2-bar loop of itself in 81.0--97.5\% of cases, but a bar-shuffled copy of itself in only 61.0--76.0\%, which is why we do not read it as musical quality. As a check of the evaluator, 99.8\% of the real pieces behind our 600 prompts contain their own labeled motif.
+
+\section{Training Data Motivic Analysis}
+\label{app:motif_analysis}
+
+Figure~\ref{fig:zipf} shows the rank frequency distribution of the extracted length-4 motif annotations over both training sets, the single-voice pool (all Lieder plus the full Irishman set) and the conditioning set for Qwen. Both distributions are heavily skewed. In the single-voice pool, 210 distinct length-4 patterns occur across 217k annotated pieces, but the two stepwise runs \motif{0,-1,-1,-1} and \motif{0,1,1,1} alone annotate 48\% of them. In the conditioning set the same two runs annotate 49.8\% of 20,714 pieces, and counts fall steadily through the remaining ranks. This skew is what motivates our stratified evaluation: results averaged over unstratified motifs would be dominated by patterns the model has seen tens of thousands of times, hiding exactly the regime where conditioning is hard. The shaded bands mark the head, mid, and tail frequency regimes from which the 24 motifs of the single-voice protocol are drawn. Longer windows are less skewed (Table~\ref{tab:labels}), so emitting every window length gives the model more distinctive patterns to learn from.
+
+\begin{figure}[htbp]
+\begin{minipage}[c]{0.56\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{fig_6_motif_zipf.pdf}
+  \caption{Motif rank frequency over both training sets (log log), ranked by how many pieces carry each length-4 pattern as their extracted motif annotation. Shaded bands mark the head, mid, and tail frequency regimes of the single-voice pool used for evaluation sampling.}
+  \label{fig:zipf}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.41\linewidth}
+  \centering
+  \captionof{table}{Melodic labels of the conditioning set by window length. Top-2 share is the fraction of pieces labeled with one of the two most common patterns.}
+  \label{tab:labels}
+  \footnotesize
+  \begin{adjustbox}{max width=\linewidth}
+  \input{tables/tab_labels.tex}
+  \end{adjustbox}
+\end{minipage}
+\end{figure}

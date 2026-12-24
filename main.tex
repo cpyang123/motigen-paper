@@ -1,0 +1,255 @@
+\documentclass{article}
+
+% ICML style. The 2027 style file was not published when this draft was made, so the
+% 2026 one stands in: replace icml2026.sty / icml2026.bst and the two names below.
+%   \usepackage{icml2026}            -> submission (anonymous)
+%   \usepackage[accepted]{icml2026}  -> camera-ready
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+\usepackage{icml2026}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{adjustbox}
+\graphicspath{{figures/}}
+\setlength{\emergencystretch}{2em}
+
+\newcommand{\motif}[1]{\texttt{(#1)}}
+\newcommand{\method}{MotiGen}
+
+\icmltitlerunning{Controllable AI Compositions from Injected Motif Prompts}
+
+\begin{document}
+
+\twocolumn[
+\icmltitle{Getting Motif-ated: Controllable AI Compositions from Injected Motif Prompts}
+
+% Double-blind: fill in the authors only for the camera-ready version.
+\begin{icmlauthorlist}
+\icmlauthor{Anonymous Authors}{anon}
+\end{icmlauthorlist}
+\icmlaffiliation{anon}{Anonymous Institution}
+\icmlcorrespondingauthor{Anonymous Authors}{anonymous@example.com}
+\icmlkeywords{symbolic music generation, controllable generation, language models}
+\vskip 0.3in
+]
+\printAffiliationsAndNotice{}
+
+\begin{abstract}
+Deep learning has transformed symbolic music generation by borrowing the training paradigms of large language models, with systems such as NotaGen now producing complete, stylistically convincing classical scores from a short prompt. However, current systems expose almost no control handles on the music itself. In principle, control handles could be built into a foundation model trained from scratch, but this is rarely practical without massive amounts of quality annotated data and compute resources. We therefore present \method{}, a recipe for retrofitting pretrained models to use new instruction prompts. \method{} injects a musical motif as a structured prompt line, labels its training scores with a deterministic parser, and trains the model to write out its own realization of the motif before it composes. On a general-purpose 9B language model, this raises the share of pieces that contain the prompted motif from 11.7\% to 70.7\% over 600 held-out prompts, where chance gives 15.8\%, and the same interface carries rhythms and inversions. On NotaGen, a scalar attention bias toward the motif tokens and a two-phase curriculum, first on focused excerpts cropped around motif occurrences and then on full scores, raise containment of four-note motifs from 79.4\% to 92.3\%. Paired ablations show that the realization targets matter most, and that the excerpts that help NotaGen hurt the general-purpose model.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Motifs are the atoms of musical composition. The four notes that open Beethoven's Fifth Symphony are among the most recognizable sounds in Western music, and nearly every bar of the movement grows out of them. Schoenberg called the motif the germ from which coherent musical form develops \citep{schoenberg1967fundamentals}. When composers have a musical idea, it usually arrives in exactly this form, where a handful of notes with a characteristic contour are developed into full-fledged pieces. Meanwhile, autoregressive language models trained on large score corpora \citep{huang2019music, payne2019musenet, wu2023tunesformer, qu2024mupt} now generate long, well-formed pieces. NotaGen in particular \citep{wang2025notagen} showed that the large language model (LLM) paradigm of pretraining, finetuning, and reinforcement learning carries over to musical scores in ABC notation, a textual representation of written music.
+
+However, few models give composers the option to control generation at the motif level, which is the granularity that would allow composers to develop their musical ideas into full compositions. Existing control sits at two extremes, either having coarse controls such as style or genre, or needing fully formed musical material as input. NotaGen, for example, limits the users to coarse inputs such as composer style, period, and instrumentation, offering no control over the development of musical material. Alternatively, the user might be expected to provide a concrete, full-fledged melody to harmonize \citep{yuan2024chatmusicianunderstandinggeneratingmusic} or a bar-level description sequence \citep{vonrutte2023figaro} that requires fully composed material.
+
+A motif, in its raw form, is an abstraction that is transposition invariant and may not even have defined intervals, so conditioning on a precise sequence of notes would limit musical generation. In trying to na\"ively prompt existing models, we find that pretrained models ignore prompt lines they were not trained for, so models must be tuned such that additional instructions are followed without degrading the backbone's capabilities in generating music. The records for such tuning do not exist either, since score corpora do not label the motifs of their pieces. Furthermore, judging whether a generated piece incorporates the motif appropriately requires specialized evaluation methods.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_1_data_pipeline.pdf}
+  \caption{\method{} data pipeline for the general-purpose backbone. Pretraining data (top) gives the language model fluency in ABC notation. Conditioning data (bottom) teaches it the new prompt lines: each piece is mined for its recurring melodic and rhythmic patterns, and the located occurrences yield the prompt (amber) and the realization that the model is trained to write (green). Red panels are automatic checks.}
+  \label{fig:overview}
+\end{figure*}
+
+We close this gap with \method{}. \method{} enables composers to build melodies and full pieces from a single abstract motif, represented as a transposition-invariant interval-class sequence of steps, skips, and leaps together with their contours. The motif is injected as a structured \texttt{\%motif:} prompt line in the score header. A deterministic parser labels every training score with its own motif, rhythm, and inversions, so each prompt is true of the music that follows it, and the model learns to answer the prompt with a realization, a line stating the notes it intends to use, before it composes the piece. We apply this interface to two backbones. The first is Qwen3.5-9B \citep{qwen2026}, a general-purpose language model that we first pretrain on ABC scores (Figure~\ref{fig:overview}). The second is NotaGen, where a scalar attention bias at the motif line's key positions keeps the motif salient throughout decoding and a two-phase curriculum teaches the model how to incorporate the motif. Phase~1 fine-tunes on focused excerpts cropped from source pieces around located motif occurrences; phase~2 fine-tunes on full scores annotated with their extracted motifs. The result is a model that allows musicians to develop ideas naturally while retaining significant control over the piece's content.
+
+Our novel contributions include: (1) a motif-conditioning method for symbolic music LLMs combining \texttt{\%motif:} prompt lines with realization targets and, for NotaGen, a train- and inference-time attention bias, (2) a focused-crop curriculum that teaches motif grounding from phrases containing each motif, together with paired ablations showing that it helps NotaGen and hurts the general-purpose backbone, and (3) a transposition-invariant, enharmonic-aware motif containment evaluator shared between training annotation and evaluation, which also covers rhythms and inversions.
+
+\section{Related Work}
+\label{sec:related}
+
+Autoregressive Transformers have long been applied to event-token and text-based score representations, from Music Transformer \citep{huang2019music} and MuseNet \citep{payne2019musenet} to ABC-notation models with bar/patch-aligned hierarchical decoding \citep{wu2023tunesformer, qu2024mupt}. NotaGen \citep{wang2025notagen} scales this lineage with LLM-style pretraining and preference optimization, and is one of the two backbones in our experiments. None of these models provide control over thematic material. Control has been investigated for deep learning music models via control tokens \citep{keskar2019ctrl}, learned description sequences \citep{vonrutte2023figaro}, text conditioning \citep{lu2023musecoco}, and hard structural constraints \citep{herremans2017morpheus}. While interpretable probabilistic frameworks give users direct, musically meaningful handles \citep{hahn2023interpretable, hahn2024senthymnent, nihahn2025progress}, they do not leverage the musical abilities of foundational music LLMs. The closest work to ours is Theme Transformer \citep{shih2022theme}, which conditions on a concrete theme involving specific pitches and rhythms and is trained from scratch. We instead condition on an abstract, transposition-invariant pattern and retrofit the capability onto a pretrained LLM while preserving its fluency. On the data side, ChatMusician \citep{yuan2024chatmusicianunderstandinggeneratingmusic} supplements its corpus with GPT-4-generated data, EMelodyGen \citep{zhou2023emelodygen} labels scores with emotion templates, and MetaScore \citep{xu2024metascore} adds LLM-generated captions. Our labels are instead written by a program \citep{ratner2019snorkel} and can be checked against the notes.
+
+Classifier-free guidance \citep{ho2022classifier}, post-hoc attention steering (PASTA) \citep{zhang2024pasta}, and activation addition \citep{turner2023activation} modify a frozen model's computation. Our bias is mechanically similar to PASTA's logit offset but is applied during training as well as inference, so the model learns to exploit the emphasized tokens. Our two-phase schedule is a curriculum \citep{bengio2009curriculum} in which short focused crops make the motif-content association explicit and direct before full-length scores dilute training with additional musical material.
+
+Repeated-pattern discovery is a classical problem in music information retrieval, from geometric methods such as SIA/SIATEC \citep{meredith2002algorithms} and their compression-oriented successors \citep{collins2013siarct} to interval-based melodic pattern analysis \citep{conklin2001patterns} and closed-pattern motivic analysis \citep{lartillot2005efficient}. The task has also been studied directly on audio \citep{nieto2014identifying} and remains an active benchmark problem with dedicated datasets \citep{hsiao2023bps} (see \citet{janssen2013discovering} for a survey). Our contribution is not the discovery algorithm, which, while novel in its representation of the motif, is a simple sliding-window extractor, but rather its use as an effective control signal for generation.
+
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Motif Representation and Extraction}
+\label{sec:representation}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.8\linewidth]{fig_3_encoding.png}
+  \caption{Interval-class encoding. Left: signed letter-step distances map to steps ($\pm1$), skips ($\pm2$), and leaps ($\pm3$). The classification is diatonic, so an augmented second is a step while its enharmonic minor third is a skip. Right: simplified \texttt{\%motif:} prompt lines in a training file, with the realization and a transposed recurrence of the same pattern highlighted.}
+  \label{fig:encoding}
+\end{figure*}
+
+A motif must survive transposition and transformation. The opening four notes of Beethoven's Fifth are the same recognizable motif whether it starts on G or F, outlines a major or minor 3rd, or uses quarter notes instead of eighths. We therefore represent a motif not as pitches but as a sequence of signed interval classes between consecutive melody notes, after collapsing immediate repetitions (see Figure~\ref{fig:encoding}). We measure the distance $d(\cdot,\cdot)\in\mathbb{Z}$ between two notes ($n_i$, $n_j$) in terms of diatonic scale steps. For example, $d(A\flat4,A\flat4)=0$, $d(A\flat3,B\flat3)=1$, and $d(C5,F4)=-4$. Intervals are then classified as steps when $|d|=1$, skips when $|d|=2$, and leaps when $|d|\geq3$. We focus on pitch-based motifs and ignore note repetitions, so an interval class for $d=0$ is not required. Rather, we use 0 as a placeholder for the first note of a motif. For example, \motif{0,3,-1,-1} encodes a starting note, a leap up, and two steps down, respectively. The representation is transposition-invariant by construction and deliberately coarse. It captures contour and interval category, which is what most listeners track when they recognize a motif across keys and harmonizations.
+
+To extract the motif from a piece, we use a sliding-window parser. We scan each piece end-to-end using a window length of 4--10 notes, and keep a count of each note sequence's occurrence throughout each piece. We select the most common sequence to be a defining motif of the piece. The conditioning data for Qwen keeps the winner at every window length, so one piece contributes up to seven training records, while the single-voice NotaGen experiments of Section~\ref{sec:notagen} focus on motifs of four notes. Repeats and ornamentation are ignored throughout this process in order to avoid fragmenting motif counts. This extraction technique is used to annotate training data and evaluate generated results (details in Appendix~\ref{app:extraction}).
+
+The same parse yields two further labels. The inversion of a motif is the pattern with every sign flipped, so \motif{0,3,-1,-1} inverts to \motif{0,-3,1,1}, and we count its occurrences separately. The rhythmic motif of a piece is its most common bar-long sequence of note durations, written as fractions of a beat, so three eighth notes in 3/8 are \texttt{1,1,1}. Because every label is computed from the notes of the record that carries it, a prompt always describes the music that follows.
+
+\subsection{Conditioning Interface}
+\label{sec:conditioning}
+
+The motif is injected as structured comment lines prepended to the ABC header. Concretely, we add \texttt{\%motif:v1:step\_skip\_leap: 0,3,-1,-1} as the abstract motif for voice \texttt{V:1}, and \texttt{\%motif:abc: G B d c} as one concrete realization (see Figure~\ref{fig:encoding}, right). During inference, the model can be run abstract-only, where the user provides the abstract motif, and the model will subsequently output the musical phrase containing the actual motif (the realization). Alternatively, the user could also provide the actual motif for \method{} to use. The Qwen prompts carry the rhythm, the inversion, and how often each should occur in the same way (Figure~\ref{fig:record} in the appendix), and they keep NotaGen's period, composer, and instrumentation lines as a style preamble, whose instrumentation line also states whether the piece is a single melody or a melody with accompaniment.
+
+Since a user only provides a contour, the realization has to come from the model. We therefore treat the realization lines as training targets. NotaGen's loss covers every line of the file, so this holds there by default, while for Qwen we mask the rest of the prompt from the loss and keep these lines, about 56 tokens per piece. When we instead left them in the masked prompt, the Qwen model never learned to produce them, and Section~\ref{sec:ablations} shows that this choice matters more than any other.
+
+A prompt line alone competes with hundreds of body tokens and its influence decays over a long generation. For NotaGen, we therefore add a scalar bias $\beta$ to the pre-softmax attention logits at the motif prompt's key positions in the patch-level decoder,
+\begin{equation}
+\alpha_{ij} = q_i^\top k_j/\sqrt{d} + \beta\cdot\mathbf{1}[j \in \mathcal{M}],
+\end{equation}
+where $\mathcal{M}$ is the set of patch positions belonging to \texttt{\%motif:} lines. The bias is applied identically at training and inference, so the model learns calibrated use of the emphasized channel rather than having its attention distorted post hoc (Figure~\ref{fig:training}, bottom). We use $\beta{=}4$ throughout and report a sweep over the inference-time strength in Appendix~\ref{app:implementation}. The Qwen model is trained without a bias.
+
+\subsection{Training}
+\label{sec:curriculum}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.86\linewidth]{fig_2_training.png}
+  \caption{Two-phase curriculum for NotaGen with phase-matched evaluation (top) and an illustration of the motif attention bias (bottom), where a scalar $\beta$ is added to the pre-softmax attention logits at the \texttt{\%motif:} key positions, identically at training and inference.}
+  \label{fig:training}
+\end{figure*}
+
+To ease NotaGen into learning new prompt material, we structure its training with a two-phase curriculum (overview in Figure~\ref{fig:training}, top). For every located motif occurrence in the source corpus we build focused cropped training data. The surrounding phrase, cropped to $\pm$5 measures around the occurrence, includes the full original header plus the motif prompt lines. Because these excerpts are real music centered on the motif instead of algorithmically generated samples, the distribution of training data does not drift far from full human-composed pieces. This first phase allows the model to learn the association between the motif prompts and the generated content of the music more directly. We then fine-tune on full-length scores, each annotated with its extracted motif, with the attention bias active. Here, the model learns how the motif should be present and varied throughout the piece.
+
+Qwen3.5-9B has to learn ABC notation first. We pretrain it with LoRA adapters \citep{hu2022lora} on 29,943 synthetic scores sampled from the public NotaGen-X checkpoint and then on 29,481 public-domain scores from PDMX \citep{long2025pdmx}, converted to NotaGen's layout and kept only if they compile and their voices agree bar by bar. A fresh adapter is then fine-tuned on the full annotated scores for one epoch. The cropped phase is optional here, and we test it in Section~\ref{sec:notagen}. Implementation details for both backbones are in Appendix~\ref{app:implementation}.
+
+\subsection{Training Datasets and Motivic Analysis}
+\label{sec:data}
+
+NotaGen \citep{wang2025notagen} was pretrained on $\sim$1.6M ABC-notation pieces and fine-tuned by its authors on $\sim$9k classical scores with period--composer--instrumentation prompts. For the single-voice experiments, our source-data pool combines the OpenScore Lieder corpus \citep{gotham2022lieder} ($\sim$1.3k Romantic-era songs, from which we take the \texttt{V:1} vocal line) with the Irishman corpus \citep{irishman2023} of 216k+ monophonic folk tunes, each wrapped into a single-voice score so both sources share one format; these pieces are then augmented across 12 keys. The phase-1 set consists of $\sim$650k motif-centered crops built from the same pool.
+
+The conditioning set for Qwen extends this pool to multiple voices. It draws on the same Lieder corpus, now also with its piano accompaniment, on the first 20,000 Irishman tunes, and on roughly 1,900 art songs from PDMX. A song with accompaniment appears twice, once with all its voices and once as the sung line alone. All records are normalized to one layout, and transposed duplicates are removed so that no tune is shared between training and evaluation (Appendix~\ref{app:data}). This leaves 160,418 training records from 20,714 distinct pieces.
+
+An exploratory analysis of the extracted motifs motivates our evaluation design: the single-voice pool contains 210 distinct length-4 motif patterns whose frequencies are strongly skewed. Stepwise descent \motif{0,-1,-1,-1} occurs 62{,}356 times, the rank-27 pattern appears 1{,}083 times, and pure leap chains such as \motif{0,3,3,3} appear twice in the entire pool. The conditioning set looks the same, with 186 patterns of which the top two cover 49.8\% of the pieces (details in Appendix~\ref{app:motif_analysis}). We therefore stratify our evaluation by motif frequency.
+
+\section{Experiments}
+\label{sec:experiments}
+
+To evaluate \method{}, our experiments investigate how reliably \method{} can compose music that organically integrates a prompted motif. We break this down into the following manageable questions: (1)~does the model compose with the motif it is given, and for which motifs (Section~\ref{sec:adherence}), (2)~to what extent does each part of the recipe increase the model's performance (Sections~\ref{sec:ablations} and~\ref{sec:notagen}), and (3)~does \method{} incorporate the motif musically into the generated piece? We provide a case study of results in Section~\ref{sec:case}, and plan for larger scale human evaluation in future work.
+
+\subsection{Evaluation Protocol}
+\label{sec:protocol}
+
+Every generated sample is evaluated using two metrics. One is body containment, which asks whether the generated melody contains the target pattern anywhere, according to the motif extractor of Section~\ref{sec:representation}. The other is realization faithfulness, which asks whether the model's own emitted \texttt{\%motif:abc:} line realizes the target. Together they separate a model that understands a motif from one that further composes with it.
+
+The main protocol uses 600 held-out prompts, 200 each from Lieder, PDMX, and a mixed set that is mostly Irish tunes. Each prompt gives an abstract melodic motif of 4 to 10 notes, a rhythm, their counts, and the style preamble, and we draw one sample per prompt from every model, so all comparisons are paired. Here we also report whether the prompted rhythm occurs and, for the 212 prompts that request one, whether an inversion of the motif does. A piece is valid if it finishes, compiles, and agrees across voices in barlines and bar durations. Voicing checks for one or several voices as requested, and misaligned bars is the share of bars in multi-voice output whose voices disagree. Repertoire similarity is the cosine, times 100, between the CLaMP~3 \citep{wu2025clamp3} embedding of a piece and the centroid of held-out real pieces of the same style; it measures closeness to the repertoire and not musical quality. Chance scores each motif on a piece that the same model wrote for a different prompt. Intervals are 95\% bootstrap intervals over prompts. We test each difference with an exact McNemar test, or a paired bootstrap for misaligned bars, and call it significant if it survives Benjamini--Yekutieli control \citep{benjamini2001control} at $q{=}0.05$ over all 88 comparisons of our ablation study.
+
+The second protocol isolates the attention bias and the curriculum on NotaGen in the simplest setting, single melodies with four-note motifs. For each (model, motif) pair we generate 50 pieces with the abstract-only prompt and fixed decoding (top-$k{=}9$, top-$p{=}0.9$, temperature $1.2$), matching NotaGen's recommended sampling settings. The motifs span the training distribution, namely we draw a stratified sample consisting of eight from the top-10 (band A) most frequent patterns, eight mid-distribution patterns (ranks 11--40 of 210, band B), and eight from ranks 41 and rarer (band C). The two protocols differ in corpus, prompts, and motif lengths, so rates should be compared within a protocol and not across them.
+
+\subsection{Does the Model Compose with the Motif?}
+\label{sec:adherence}
+
+\begin{table}[t]
+  \centering
+  \caption{Share of generated pieces (\%) that contain the prompted melodic motif, the prompted rhythm, and, for the 212 prompts that request one, an inversion of the motif, over 600 paired prompts. The real pieces are the ones the prompts were taken from. Brackets give 95\% bootstrap intervals.}
+  \label{tab:hits}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{adjustbox}{max width=\columnwidth}
+  \input{tables/tab_hits_pooled.tex}
+  \end{adjustbox}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_4_adherence.pdf}
+  \caption{Which motifs the model follows, with 95\% bootstrap intervals. (a) Melodic containment on the 600 paired prompts by the length of the prompted motif. (b, c) Containment on separate test sets of 300 melodic and 294 rhythmic prompts, stratified by how many training records carry the identical motif. Chance scores the same motif on a piece written for another prompt.}
+  \label{fig:adherence}
+\end{figure*}
+
+Results provide strong evidence that the conditioning gives control (Table~\ref{tab:hits}). Without conditioning data, the pretrained Qwen model is at or below chance on all three kinds of motif. After fine-tuning, \method{} contains the prompted melodic motif in 70.7\% of its pieces, against 15.8\% by chance, and the prompted rhythm in 78.5\%, against 19.7\%. Inversions are the weakest of the three. A requested inversion appears in 60.4\% of the pieces, but short patterns invert into each other often enough that chance already gives 34.0\%. All three rates remain below those of real pieces, so the control is real but not saturated.
+
+The same conditioning data gives NotaGen-X, the final public checkpoint of NotaGen, fine-tuned with $\beta{=}4$ and full pieces only, 29.3\% melodic containment. Figure~\ref{fig:adherence}a shows where the difference comes from. On four-note motifs the two backbones are close, at 90.8\% and 77.0\%, and a four-note pattern is short enough to occur by chance in 57.5\% of pieces. As the motif grows, chance falls to zero and NotaGen-X falls with it, to 5.8\% at 9 to 10 notes, while Qwen still composes with 57.0\% of these long motifs.
+
+Rare motifs are harder than common ones. On the stratified test sets (Figure~\ref{fig:adherence}b, c), melodic containment falls gracefully from 98.3\% for the commonest patterns to 60.0\% for patterns with fewer than ten training records. The commonest patterns are scale fragments that appear by chance in 88.3\% of pieces, so the model adds only 10.0 points there [1.7, 20.0] and 60.0 points in the rarest bin [46.7, 71.7]. Rhythm has a harder floor, from 93.3\% down to 5.6\% for rhythms with fewer than ten records. Rarity partly tracks length, since the rare melodic patterns are also the long ones, with a mean of 6.95 notes in the rarest bin against 4.12 in the commonest.
+
+\subsection{Ablations}
+\label{sec:ablations}
+
+\begin{table*}[t]
+  \centering
+  \caption{Ablation of \method{} over 600 paired prompts. Cells give the rate in \% and the difference from the reference, with its 95\% bootstrap interval below. $^{*}$ survives Benjamini--Yekutieli control at $q{=}0.05$ over all 88 comparisons (Section~\ref{sec:protocol}). $^{\dagger}$ The repertoire-similarity interval excludes zero; this metric is not part of the 88. $^{\ddagger}$ This run also lacks the style preamble. Without conditioning data, 204 of the 600 pieces cannot be embedded and are excluded from the similarity.}
+  \label{tab:ablation}
+  \scriptsize
+  \setlength{\tabcolsep}{3pt}
+  \begin{adjustbox}{max width=\textwidth}
+  \input{tables/tab_ablation.tex}
+  \end{adjustbox}
+\end{table*}
+
+We ablate each part of the Qwen recipe on the same 600 prompts, changing one factor at a time (Table~\ref{tab:ablation}). Moving the realization lines out of the training targets costs the most by far. Faithfulness falls from 74.3\% to 3.3\% and containment to 16.2\%, about the chance rate, even though the records still show the same notes and labels to the model. The model has to practice writing the line it will later be asked for. The piece then follows whatever line was written, so the failure propagates from the header to the music, and rhythm falls by 33.5 points with it.
+
+The other components shape the music around the motif. Without the style preamble, voicing accuracy falls by 24.5 points and repertoire similarity by 12.5. Validity rises by 5.5 points, but a model that is not told how many voices to write also writes shorter pieces, with a median of 27 bars against 32. Without pretraining, validity falls by 7.5 points while the motif metrics do not change significantly, so pretraining buys well-formed music and conditioning data buys control. Records that skip normalization mainly cost voicing accuracy. Finally, reinforcement-learning post-training with group relative policy optimization (GRPO) \citep{shao2024deepseekmath} and a program-checked reward changes none of the metrics significantly, so we leave it out of the recipe. NotaGen-X remains the more reliable engraver, with 97.3\% valid pieces and 0.6\% misaligned bars against 86.2\% and 9.2\% for Qwen.
+
+\subsection{Attention Bias and Curriculum}
+\label{sec:notagen}
+
+\begin{table}[t]
+  \centering
+  \caption{Ablation of the NotaGen recipe on single melodies: body containment (the piece contains the motif at least once) and realization faithfulness in \%, averaged over the 24 stratified motifs at $n{=}50$ per motif. Configurations with $\beta{=}4$ use training-matched bias at inference. Brackets give 95\% intervals from a bootstrap over motifs. See Appendix~\ref{sec:eval} for the definitions of both metrics.}
+  \label{tab:notagen}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{adjustbox}{max width=\columnwidth}
+  \input{tables/tab_notagen.tex}
+  \end{adjustbox}
+\end{table}
+
+We ablate attention bias and curriculum training on NotaGen with the single-voice protocol (Table~\ref{tab:notagen}). To test the efficacy of attention bias, we perform curriculum training with bias $\beta{=}0$ during both training and inference. To examine the benefits of curriculum training, we remove the cropped-data training phase, fine-tuning only on full pieces. Lastly, we judge performance after ablating both the attention bias and the cropped-data training phase.
+
+The full recipe leads on all three metrics, and each ablated component is shown to positively contribute to motivic composition. Removing the attention bias costs the most, 14.5 points of containment [7.8, 22.2], while removing the cropped training phase has a milder effect of 5.7 points [2.1, 9.6]. The cropped phase matters far more for motifs from the distribution tail and when only 10k source pieces are available (Appendix~\ref{app:scaling}). Interestingly, plain fine-tuning on the annotated corpus already reaches 79.4\% containment against a 36.8\% base rate. So it seems the prompt format itself is learnable from data alone, and the motif bias and curriculum training are complementary rather than additive; the cropped curriculum with the bias removed performs no better than plain fine-tuning, whereas together they lead on every metric.
+
+The cropped phase does not carry over to the other backbone. The bottom block of Table~\ref{tab:ablation} adds it to both models under the 600-prompt protocol. On NotaGen-X it again helps, by 15.8 points of containment and 33.3 of faithfulness, although this run also lacks the style preamble and is not a fully controlled comparison. On Qwen it hurts, by 24.7 and 36.2 points. Both effects hold when we split the prompts by voicing. On the 380 single-voice prompts, containment changes by $+$17.1 points [11.8, 22.4] on NotaGen-X and by $-$26.3 [$-$31.8, $-$20.5] on Qwen, and on the 220 prompts with accompaniment by $+$13.6 [6.4, 20.9] and $-$21.8 [$-$30.0, $-$14.1]. We can only speculate on why. NotaGen decodes bar by bar from byte-level patches, and may need the short excerpts to learn an unfamiliar header, while the Qwen model, with a general tokenizer, appears not to. A focused curriculum would have looked like a sound general recommendation had we tested only one backbone.
+
+\subsection{Case Study}
+\label{sec:case}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig_5_comparison.pdf}
+  \caption{Excerpts from \method{} on NotaGen (top), \method{} on Qwen (middle), and Fable 5 (bottom) when prompted to generate a melody with the motif of a leap up, and two steps down. Brackets mark every occurrence of the motif in the excerpt and the size of its leap.}
+  \label{fig:comparison}
+\end{figure*}
+
+In order to get a better understanding of the subjective, qualitative qualities of the music generated by \method{}, both by itself, and in context of other methods, we provide a case study. We prompt the models with a somewhat common, mid-distribution motif of \motif{0,3,-1,-1}, which is a leap up, and two steps down. NotaGen generates the realization, key signature, and time signature freely. For Qwen, this pattern occurs in three prompts of our stratified test sets, and all three samples contain it. We show the one from the rhythmic set, a valid single melody, whose prompt also asked for a bar of even eighth notes that the piece does not deliver.
+
+Since no model to our knowledge generates music based on the same level of abstraction, we prompt a state-of-the-art general-purpose LLM, Fable 5 \citep{anthropic2026fable5}, with the following prompt and default settings to produce a comparable piece of music:
+\begin{quote}
+\small\ttfamily\raggedright
+Generate a melody with a motif that goes a leap up and two steps down. Feel free to use any key signature or time signature, output in ABC notation.
+\end{quote}
+Figure~\ref{fig:comparison} shows that the melody generated by \method{} on NotaGen not only includes the motif as expected, but also includes interesting and diverse rhythms, as opposed to the simple quarter note sequence as created by the Fable 5 model. The realization of the motif is also more diverse, as it includes both a leap of a 6th (measures 1--2) and a 5th (measures 2--3), while the motifs in the sample by Fable 5 are all a 6th up and two steps down. Not to mention, the Fable 5 composition contains only the motif and nothing else other than the small cadence in measure 4, while \method{} has ample connecting material between occurrences of the motif. The Qwen sample uses the motif most sparingly. It hides the leap, here a 4th, across a bar line inside a longer waltz phrase, and the motif returns when the whole phrase is repeated eight measures later.
+
+\subsection{Limitations}
+\label{sec:limitations}
+
+Each configuration in Table~\ref{tab:ablation} is a single training run with one sample per prompt, so our intervals capture prompt variability but not training variability. The two backbones are trained and sampled differently, and we have not tested the attention bias on Qwen, so comparisons between them are between whole recipes and not architectures. The motif labels have not been validated against expert annotations. Containment is necessary but not sufficient for musical use of a motif, since it does not measure development or variation, where much of the compositional art lies. Finally, we have no human evaluation yet, and our case study is only an illustration.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We introduce \method{}, a recipe for retrofitting a thematic-control channel onto a pretrained model by representing the motif as a transposition-invariant interval-class pattern, injecting it as a structured prompt line, and training the model to write its own realization of the motif before it composes. On NotaGen, a matched train/inference attention bias and a focused-crop curriculum reinforce this channel, while a general-purpose language model follows longer motifs without them. The resulting models compose music with the motivic material inside the texture rather than simply appended to the beginning. The same recipe could carry other musical instructions: harmonic progressions, bass lines, formal plans.
+
+\section*{Impact Statement}
+
+This paper presents work whose goal is to give musicians finer control over generative music models. The scores we train on are public-domain or openly licensed, or sampled from a public model. Style-conditioned generation raises legitimate concerns about imitation and creative labor. \method{} is meant to sit on the composer-in-the-loop side of that line, where the thematic material comes from the user, but it does not prevent other uses.
+
+\section*{AI Disclosure Statement}
+
+% The authors must confirm this wording, and the required format, before submission.
+Generative AI (Claude, Anthropic) was used in this work. It assisted with editing the text of all sections, with the tables and figures, and with writing much of the pipeline and analysis code, under the authors' direction. The authors reviewed and revised its output and take full responsibility for the content. Fable 5 appears as a comparison model in Section~\ref{sec:case}.
+
+\bibliography{references}
+\bibliographystyle{icml2026}
+
+\newpage
+\appendix
+\onecolumn
+\input{appendix}
+
+\end{document}
